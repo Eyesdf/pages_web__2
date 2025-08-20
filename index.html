@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Captura de Ojo con YOLO</title>
+  <style>
+    :root{--bg:#0f172a;--card:#111827;--muted:#94a3b8;--accent:#22c55e;--danger:#ef4444;--ring:#38bdf8}
+    *{box-sizing:border-box} body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,Ubuntu,Arial;background:linear-gradient(180deg,#0b1220,#0f172a);} 
+    header{padding:18px 16px;color:white;display:flex;gap:12px;align-items:center;justify-content:center;border-bottom:1px solid #1f2937;position:sticky;top:0;background:#0b1220aa;backdrop-filter:blur(6px)}
+    main{max-width:980px;margin:20px auto;padding:16px}
+    .card{background:rgba(17,24,39,0.9);border:1px solid #1f2937;border-radius:16px;overflow:hidden;color:#e5e7eb;box-shadow:0 10px 30px rgba(0,0,0,.4)}
+    .section{padding:16px;border-top:1px dashed #1f2937}
+    .section:first-child{border-top:none}
+    .grid{display:grid;gap:16px}
+    @media(min-width:900px){.grid{grid-template-columns:1.2fr .8fr}}
+    .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+    label{font-weight:600}
+    input[type="text"]{width:260px;padding:10px;border-radius:10px;border:1px solid #334155;background:#0b1220;color:#e5e7eb;outline:none}
+    input[type="checkbox"]{transform:scale(1.2)}
+    button{padding:12px 16px;border-radius:12px;border:1px solid #1f2937;background:#0b1220;color:#e5e7eb;cursor:pointer}
+    button.primary{background:linear-gradient(180deg,#16a34a,#16a34a 60%,#15803d);border-color:#14532d}
+    button.secondary{background:#0b1220}
+    button:disabled{opacity:.5;cursor:not-allowed}
+    .video-wrap{position:relative;border-radius:16px;overflow:hidden;border:1px solid #1f2937}
+    video,canvas{display:block;width:100%;height:auto}
+    canvas.overlay{position:absolute;inset:0;pointer-events:none}
+    .pill{display:inline-flex;align-items:center;gap:8px;background:#0b1220;border:1px solid #1f2937;padding:8px 12px;border-radius:999px;color:#cbd5e1}
+    .muted{color:#94a3b8}
+    .ok{color:#22c55e}
+    .err{color:#ef4444}
+    .thumb{width:100%;border-radius:12px;border:1px solid #1f2937}
+    .small{font-size:.9rem}
+    .kbd{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;background:#111827;border:1px solid #1f2937;border-bottom-width:3px;padding:2px 6px;border-radius:6px}
+    .mono{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+    .badge{font-size:.75rem;padding:2px 8px;border-radius:999px;border:1px solid #1f2937;background:#0b1220;color:#93c5fd}
+  </style>
+  <!-- ONNX Runtime Web para ejecutar YOLO en el navegador -->
+  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/ort.min.js"></script>
+</head>
+<body>
+  <header>
+    <span class="pill"><strong>YOLO Eye Capture</strong> <span class="badge">Client‑side</span></span>
+  </header>
+  <main>
+    <div class="card">
+      <div class="section grid">
+        <div>
+          <h2>Consentimiento e Identificación</h2>
+          <p class="muted small">Para continuar, acepta el tratamiento de tu imagen y escribe tu nombre.</p>
+          <div class="row" style="margin-top:8px">
+            <input id="name" type="text" placeholder="Nombre del participante" />
+            <label class="row" style="gap:8px"><input id="consent" type="checkbox" /> Acepto el uso de mi imagen para análisis.</label>
+          </div>
+          <p id="consentStatus" class="muted small" style="margin-top:8px">Estado: <span id="consentIcon">❌</span> Falta consentimiento/nombre</p>
+        </div>
+        <div>
+          <h3>Instrucciones</h3>
+          <ol class="small" style="line-height:1.7">
+            <li>Position yourself in front of the camera.</li>
+            <li>Focus your eye on the camera.</li>
+            <li>Keep a distance of about 10–15 cm from the camera.</li>
+            <li>Open your eye wide.</li>
+            <li>Make sure the image is clear and sharp.</li>
+            <li>Press the button below to capture the photo.</li>
+          </ol>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="row" style="justify-content:space-between">
+          <div class="row">
+            <button id="start" class="primary">Activar cámara</button>
+            <button id="flip" class="secondary" title="Cambiar cámara" disabled>Cambiar cámara</button>
+          </div>
+          <div class="row small">
+            <span id="modelStatus" class="muted">Modelo: no cargado</span>
+            <span id="fps" class="muted">•</span>
+          </div>
+        </div>
+        <div class="video-wrap" style="margin-top:12px">
+          <video id="video" playsinline muted></video>
+          <canvas id="overlay" class="overlay"></canvas>
+        </div>
+        <div class="row" style="margin-top:12px;justify-content:space-between">
+          <div class="row small">
+            <span class="muted">Cámara:</span>
+            <span id="camLabel" class="kbd">—</span>
+          </div>
+          <div class="row">
+            <button id="capture" class="primary" disabled>Capturar ojo</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="section grid">
+        <div>
+          <h3>Resultado</h3>
+          <img id="thumb" class="thumb" alt="Recorte del ojo" />
+        </div>
+        <div>
+          <h3>Subida</h3>
+          <p class="small muted">El recorte del ojo se enviará automáticamente al almacenamiento.</p>
+          <div class="mono small" id="uploadLog">Listo.</div>
+        </div>
+      </div>
+
+      <div class="section small muted">
+        <p><strong>Privacidad:</strong> El procesamiento del detector se realiza en tu navegador. Solo se sube el recorte final del ojo cuando presionas «Capturar ojo».</p>
+      </div>
+    </div>
+  </main>
+
+<script>
+// ===================== CONFIGURACIÓN ===================== //
+// 1) URL pública de tu modelo YOLO (ONNX) hosteado (ej. en GitHub Pages, S3, etc.)
+//    Modelo entrenado para una sola clase "eye" o similar.
+const MODEL_URL = "https://huggingface.co/pedro123gtz/yolo-eye-model/resolve/main/best.onnx"; // exporta tu .pt a ONNX y súbelo // TODO: reemplaza
+const MODEL_INPUT_SIZE = 416; // menor tamaño => más FPS // ajusta a tu exportación (p.ej., 640)
+const MODEL_CONF_THRESHOLD = 0.35; // umbral base del modelo (dejamos bajo y filtramos con STABILITY.confMin)
+const MODEL_IOU_THRESHOLD  = 0.45;
+const MODEL_CLASSES = ["eye"]; // Ajusta según tu modelo
+
+// 2) Endpoint de Google Apps Script que guarda archivos en Drive
+//    (ver plantilla al final del archivo dentro de comentarios)
+const DRIVE_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbzMPYiNehiaq0di69NuYsn9XnMRnfORx86652pC5YxTwXJ5mLj9kUoWI9F4EF3UcRvY/exec"; // TODO: reemplaza
+const DRIVE_SECRET = ""; // opcional: pon un token y valida en Apps Script // TODO: opcional, define uno en tu Apps Script
+const DRIVE_FOLDER = "YOLO_EYES"; // Nombre de carpeta destino en Drive
+
+// ===================== ESTADO GLOBAL ===================== //
+let session = null;           // ONNX Runtime session
+let streaming = false;
+let currentStream = null;
+let useFrontCamera = true;    // alterna frontal/trasera
+let lastDetections = [];
+
+// ===================== UTILIDADES ===================== //
+const $ = (sel) => document.querySelector(sel);
+const nameInput = $("#name");
+const consentInput = $("#consent");
+const consentIcon = $("#consentIcon");
+const consentStatus = $("#consentStatus");
+const startBtn = $("#start");
+const flipBtn = $("#flip");
+const captureBtn = $("#capture");
+const modelStatus = $("#modelStatus");
+const fpsLabel = $("#fps");
+const video = $("#video");
+const overlay = $("#overlay");
+const ctx = overlay.getContext("2d");
+const camLabel = $("#camLabel");
+const thumb = $("#thumb");
+const uploadLog = $("#uploadLog");
+
+// ===== Estabilización temporal (tracking suave) =====
+const STABILITY = {
+  confMin: 0.55,          // sólo seguimos cajas con ≥55% conf
+  minAreaRatio: 0.005,    // área mínima 0.5% del frame
+  ema: 0.35,              // suavizado exponencial de coordenadas
+  iouKeep: 0.50,          // IoU mínimo para considerar misma caja
+  maxCoast: 6,            // frames sin match antes de soltar el track
+  requireStableFrames: 8  // frames estables para habilitar captura
+};
+let track = null;  // {box:[x1,y1,x2,y2], score, stable, coast}
+
+function area(box){ const w=box[2]-box[0], h=box[3]-box[1]; return Math.max(0,w)*Math.max(0,h); }
+function iouBox(a,b){ const x1=Math.max(a[0],b[0]); const y1=Math.max(a[1],b[1]); const x2=Math.min(a[2],b[2]); const y2=Math.min(a[3],b[3]); const w=Math.max(0,x2-x1), h=Math.max(0,y2-y1); const inter=w*h; const areaA=area(a), areaB=area(b); return inter/(areaA+areaB-inter+1e-6); }
+function emaBox(prev, cur, alpha){ return [ prev[0]*(1-alpha)+cur[0]*alpha, prev[1]*(1-alpha)+cur[1]*alpha, prev[2]*(1-alpha)+cur[2]*alpha, prev[3]*(1-alpha)+cur[3]*alpha ]; }
+function chooseBest(dets){
+  const W=overlay.width, H=overlay.height; const minA=STABILITY.minAreaRatio*W*H;
+  const filtered = dets.filter(d=> d.score>=STABILITY.confMin && area(d.xyxy)>=minA);
+  if(!filtered.length) return null;
+  filtered.sort((a,b)=> b.score - a.score);
+  return filtered[0];
+}
+function drawTrack(t){
+  ctx.clearRect(0,0,overlay.width, overlay.height);
+  if(!t) return;
+  const [x1,y1,x2,y2] = t.box; const w=x2-x1, h=y2-y1;
+  ctx.lineWidth=3; ctx.strokeStyle='#22c55e'; ctx.fillStyle='rgba(34,197,94,.12)';
+  ctx.beginPath(); ctx.rect(x1,y1,w,h); ctx.stroke(); ctx.fill();
+  ctx.font = '16px ui-monospace, monospace';
+  const tag = `eye ${(t.score*100).toFixed(0)}% · ${t.stable}f`;
+  const tw = ctx.measureText(tag).width + 10;
+  ctx.fillStyle='#0b1220'; ctx.fillRect(x1, Math.max(0,y1-22), tw, 22);
+  ctx.fillStyle='#93c5fd'; ctx.fillText(tag, x1+5, Math.max(16,y1-6));
+}
+function updateCaptureState(){
+  const ok = track && track.stable >= STABILITY.requireStableFrames;
+  captureBtn.disabled = !ok;
+}
+
+function updateConsentState(){
+  const ok = !!nameInput.value.trim() && consentInput.checked;
+  consentIcon.textContent = ok ? "✅" : "❌";
+  consentStatus.className = ok ? "small ok" : "small err";
+  startBtn.disabled = !ok;
+}
+nameInput.addEventListener('input', updateConsentState);
+consentInput.addEventListener('change', updateConsentState);
+updateConsentState();
+
+function sleep(ms){return new Promise(r=>setTimeout(r,ms));}
+function now(){return performance.now();}
+
+// ===================== CÁMARA ===================== //
+async function startCamera(){
+  if(currentStream){ currentStream.getTracks().forEach(t=>t.stop()); }
+  const facingMode = useFrontCamera ? 'user' : 'environment';
+  try{
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode, width: {ideal: 1280}, height: {ideal: 720} },
+      audio: false
+    });
+    currentStream = stream;
+    video.srcObject = stream;
+    await video.play();
+    overlay.width = video.videoWidth;
+    overlay.height = video.videoHeight;
+    camLabel.textContent = facingMode;
+    flipBtn.disabled = false;
+    captureBtn.disabled = false;
+    streaming = true;
+  }catch(err){
+    alert('No se pudo acceder a la cámara: '+ err.message);
+  }
+}
+
+flipBtn.addEventListener('click', async ()=>{
+  useFrontCamera = !useFrontCamera;
+  await startCamera();
+});
+
+startBtn.addEventListener('click', async ()=>{
+  await startCamera();
+  // Cargar modelo tras activar cámara
+  if(!session){ await loadModel(); }
+  // Iniciar loop
+  detectLoop();
+});
+
+// ===================== YOLO EN NAVEGADOR ===================== //
+async function loadModel(){
+  modelStatus.textContent = 'Modelo: cargando…';
+  // Preferir WebGPU si está disponible, si no, caer a WASM
+  const executionProviders = ['webgpu','wasm'];
+  for(const ep of executionProviders){
+    try{
+      session = await ort.InferenceSession.create(MODEL_URL,{executionProviders:[ep]});
+      modelStatus.textContent = `Modelo: listo (${ep})`;
+      return;
+    }catch(e){ /* intenta siguiente EP */ }
+  }
+  modelStatus.textContent = 'Modelo: error al cargar';
+}
+
+function letterbox(img, newSize){
+  const iw = img.videoWidth || img.width, ih = img.videoHeight || img.height;
+  const r = Math.min(newSize/iw, newSize/ih);
+  const nw = Math.round(iw * r), nh = Math.round(ih * r);
+  const dx = Math.floor((newSize - nw)/2), dy = Math.floor((newSize - nh)/2);
+  const tmp = document.createElement('canvas');
+  tmp.width = newSize; tmp.height = newSize;
+  const tctx = tmp.getContext('2d');
+  tctx.fillStyle = '#000'; tctx.fillRect(0,0,newSize,newSize);
+  tctx.drawImage(img, 0,0, iw,ih, dx,dy, nw,nh);
+  return {canvas: tmp, ratio:r, dx, dy, iw, ih};
+}
+
+function sigmoid(x){return 1/(1+Math.exp(-x));}
+
+function nms(boxes, scores, iouTh=0.45, maxDet=100){
+  const idxs = scores.map((s,i)=>[s,i]).sort((a,b)=>b[0]-a[0]).map(x=>x[1]);
+  const selected = [];
+  function iou(a,b){
+    const x1 = Math.max(a[0],b[0]);
+    const y1 = Math.max(a[1],b[1]);
+    const x2 = Math.min(a[2],b[2]);
+    const y2 = Math.min(a[3],b[3]);
+    const w = Math.max(0,x2-x1), h = Math.max(0,y2-y1);
+    const inter = w*h;
+    const areaA = (a[2]-a[0])*(a[3]-a[1]);
+    const areaB = (b[2]-b[0])*(b[3]-b[1]);
+    return inter/(areaA+areaB-inter+1e-6);
+  }
+  for(const i of idxs){
+    let keep = true;
+    for(const j of selected){ if(iou(boxes[i], boxes[j]) > iouTh){ keep = false; break; } }
+    if(keep){ selected.push(i); if(selected.length>=maxDet) break; }
+  }
+  return selected;
+}
+
+function postprocessYolo(output, imgMeta){
+  // Soporta formato típico de YOLOv5/8 exportado: [N, 85, num_boxes] o [1, num_boxes, 85]
+  // Normalizamos al shape [num_boxes, 5+num_classes]
+  let data = output.data;
+  let numBoxes, numAttrs;
+  if(output.dims.length === 3){
+    // ej: [1, 84, 8400] -> transponer
+    const [n,a,b] = output.dims; // n=1, a=5+nc, b=num_boxes
+    numBoxes = b; numAttrs = a;
+    // Transponer a [b, a]
+    const trans = new Float32Array(numBoxes*numAttrs);
+    for(let i=0;i<a;i++){
+      for(let j=0;j<b;j++){
+        trans[j*numAttrs + i] = data[i*b + j];
+      }
+    }
+    data = trans;
+  }else if(output.dims.length === 2){
+    // [num_boxes, 5+nc]
+    numBoxes = output.dims[0]; numAttrs = output.dims[1];
+  }else{
+    console.warn('Shape de salida no reconocido', output.dims);
+    return [];
+  }
+
+  const boxes = []; const scores = []; const classes = [];
+  for(let i=0;i<numBoxes;i++){
+    const off = i*numAttrs;
+    const x = data[off+0], y = data[off+1], w = data[off+2], h = data[off+3];
+    const obj = sigmoid(data[off+4]);
+    // clase única (eye) o toma el máximo
+    let clsScore = 1.0; let clsId = 0;
+    if(numAttrs > 5){
+      let best = 0, bestId = 0;
+      for(let c=5;c<numAttrs;c++){
+        const sc = sigmoid(data[off+c]);
+        if(sc>best){best=sc; bestId=c-5;}
+      }
+      clsScore = best; clsId = bestId;
+    }
+    const conf = obj * clsScore;
+    if(conf < MODEL_CONF_THRESHOLD) continue;
+    // cxcywh -> xyxy en escala de imagen cuadrada (letterbox)
+    const x1 = x - w/2, y1 = y - h/2, x2 = x + w/2, y2 = y + h/2;
+    boxes.push([x1,y1,x2,y2]);
+    scores.push(conf);
+    classes.push(clsId);
+  }
+  const keep = nms(boxes, scores, MODEL_IOU_THRESHOLD, 50);
+  // mapear a coords del video original deshaciendo el letterbox
+  const results = [];
+  for(const i of keep){
+    const [x1,y1,x2,y2] = boxes[i];
+    const {ratio,dx,dy,iw,ih} = imgMeta;
+    const sx1 = (x1 - dx)/ratio, sy1 = (y1 - dy)/ratio, sx2 = (x2 - dx)/ratio, sy2 = (y2 - dy)/ratio;
+    // clamp
+    const X1 = Math.max(0, Math.min(iw, sx1));
+    const Y1 = Math.max(0, Math.min(ih, sy1));
+    const X2 = Math.max(0, Math.min(iw, sx2));
+    const Y2 = Math.max(0, Math.min(ih, sy2));
+    results.push({xyxy:[X1,Y1,X2,Y2], score:scores[i], cls:classes[i], label:MODEL_CLASSES[classes[i]]||`c${classes[i]}`});
+  }
+  return results;
+}
+
+async function detectOnce(){
+  if(!session || !streaming) return [];
+  const lb = letterbox(video, MODEL_INPUT_SIZE);
+  // Pre-procesamiento a NCHW float32 [1,3,640,640] normalizado 0..1
+  const tctx = lb.canvas.getContext('2d');
+  const imgData = tctx.getImageData(0,0,lb.canvas.width, lb.canvas.height);
+  const {data} = imgData; // RGBA
+  const size = MODEL_INPUT_SIZE * MODEL_INPUT_SIZE;
+  const input = new Float32Array(size*3);
+  // convertir a CHW
+  for(let i=0, p=0; i<size; i++, p+=4){
+    const r = data[p]/255, g = data[p+1]/255, b = data[p+2]/255;
+    input[i] = r;               // R
+    input[i + size] = g;        // G
+    input[i + 2*size] = b;      // B
+  }
+  const feeds = {};
+  const inputName = session.inputNames[0];
+  feeds[inputName] = new ort.Tensor('float32', input, [1,3,MODEL_INPUT_SIZE,MODEL_INPUT_SIZE]);
+  const t0 = now();
+  const out = await session.run(feeds);
+  const dt = now()-t0;
+  fpsLabel.textContent = `${(1000/dt).toFixed(1)} fps`;
+  const firstOutput = out[session.outputNames[0]];
+  const dets = postprocessYolo(firstOutput, lb);
+  return dets;
+}
+
+function drawDetections(dets){
+  ctx.clearRect(0,0,overlay.width, overlay.height);
+  ctx.lineWidth = 3; ctx.strokeStyle = '#22c55e'; ctx.fillStyle = 'rgba(34,197,94,.15)';
+  ctx.font = '16px ui-monospace, monospace'; ctx.fillStyle = '#e5e7eb';
+  for(const d of dets){
+    const [x1,y1,x2,y2] = d.xyxy;
+    const w = x2-x1, h=y2-y1;
+    ctx.strokeStyle = '#22c55e';
+    ctx.fillStyle = 'rgba(34,197,94,.12)';
+    ctx.beginPath(); ctx.rect(x1,y1,w,h); ctx.stroke(); ctx.fill();
+    const tag = `${d.label} ${(d.score*100).toFixed(0)}%`;
+    const tw = ctx.measureText(tag).width + 10;
+    ctx.fillStyle = '#0b1220'; ctx.fillRect(x1, Math.max(0,y1-22), tw, 22);
+    ctx.fillStyle = '#93c5fd'; ctx.fillText(tag, x1+5, Math.max(16,y1-6));
+  }
+}
+
+async function detectLoop(){
+  while(streaming){
+    try{
+      lastDetections = await detectOnce();
+      const best = chooseBest(lastDetections);
+      if(!track && best){
+        track = {box:[...best.xyxy], score:best.score, stable:1, coast:0};
+      } else if(track){
+        if(best){
+          const iou = iouBox(track.box, best.xyxy);
+          if(iou >= STABILITY.iouKeep){
+            track.box = emaBox(track.box, best.xyxy, STABILITY.ema);
+            track.score = best.score;
+            track.stable = Math.min(track.stable+1, 1e9);
+            track.coast = 0;
+          } else {
+            track.coast++;
+          }
+        } else {
+          track.coast++;
+        }
+        if(track.coast > STABILITY.maxCoast) track = null;
+      }
+      drawTrack(track);
+      updateCaptureState();
+    }catch(e){ console.error(e); await sleep(100); }
+    await sleep(10);
+  }
+}
+
+// ===================== CAPTURA, RECORTE Y SUBIDA ===================== //
+function cropToBlob(d){
+  const [x1,y1,x2,y2] = d.xyxy.map(v=>Math.round(v));
+  const w = x2-x1, h=y2-y1;
+  const tmp = document.createElement('canvas');
+  tmp.width = w; tmp.height = h;
+  const tctx = tmp.getContext('2d');
+  tctx.drawImage(video, x1,y1, w,h, 0,0, w,h);
+  return new Promise(res=> tmp.toBlob(b=>res(b), 'image/jpeg', 0.95));
+}
+
+async function uploadToDrive(blob){
+  uploadLog.textContent = 'Subiendo…';
+  const form = new FormData();
+  const ts = new Date().toISOString().replace(/[:.]/g,'-');
+  const fname = `${nameInput.value.trim()}_${ts}.jpg`;
+  form.append('file', new File([blob], fname, {type:'image/jpeg'}));
+  form.append('folder', DRIVE_FOLDER);
+  form.append('secret', DRIVE_SECRET);
+  try{
+    const resp = await fetch(DRIVE_WEBAPP_URL, {method:'POST', body: form});
+    if(!resp.ok){ throw new Error('HTTP '+resp.status); }
+    const json = await resp.json();
+    uploadLog.textContent = `OK: ${json.fileUrl || json.message || 'guardado'}`;
+  }catch(e){
+    uploadLog.textContent = 'Error al subir: '+ e.message;
+  }
+}
+
+captureBtn.addEventListener('click', async ()=>{
+  if(!track || track.stable < STABILITY.requireStableFrames){
+    alert('Mantén el ojo estable unos instantes hasta que el recuadro quede fijo (indicador de frames).');
+    return;
+  }
+  const det = {xyxy: track.box};
+  const blob = await cropToBlob(det);
+  thumb.src = URL.createObjectURL(blob);
+  await uploadToDrive(blob);
+});
+
+</script>
+
+<!-- =====================
+ PLANTILLA GOOGLE APPS SCRIPT (pegar en https://script.google.com/)
+ Despliega como "Aplicación web" (ejecutar como: tú; acceso: cualquiera con el enlace).
+ Crea la carpeta si no existe. Añade verificación opcional con SECRET compartido.
+===================== -->
+<!--
+function doPost(e){
+  try{
+    var secret = e.parameter.secret || '';
+    var EXPECTED = 'RANDOM_SHARED_TOKEN_32CHARS'; // <-- sincroniza con DRIVE_SECRET
+    if(EXPECTED && secret !== EXPECTED){
+      return ContentService.createTextOutput(JSON.stringify({error:'unauthorized'}))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+    var folderName = e.parameter.folder || 'YOLO_EYES';
+    var folderIter = DriveApp.getFoldersByName(folderName);
+    var folder = folderIter.hasNext()? folderIter.next(): DriveApp.createFolder(folderName);
+
+    var blob = e.parameter.file; // si llega como raw
+    if(!blob && e.postData && e.postData.type === 'application/octet-stream'){
+      blob = Utilities.newBlob(e.postData.contents, 'image/jpeg', 'capture.jpg');
+    }
+
+    if(!blob && e.parameters && e.parameters['file'] && e.parameters['file'].length){
+      // Apps Script no parsea multipart automáticamente; usar doPost con e.postData.contents + límites o enviar como Base64
+      // Para simplicidad, enviamos como multipart estándar desde fetch => usar e.postData.contents y parsear manual si se requiere.
+    }
+
+    // Manejo básico para multipart/form-data
+    if(!blob && e.postData && e.postData.type && e.postData.type.indexOf('multipart/form-data')>=0){
+      var raw = e.postData.contents;
+      var boundary = e.postData.type.match(/boundary=(.*)$/)[1];
+      var parts = Utilities.parseMultipart(raw, boundary);
+      for(var i=0;i<parts.length;i++){
+        if(parts[i].name === 'file'){ blob = parts[i].blob; break; }
+      }
+      if(!folderName){
+        for(var j=0;j<parts.length;j++){
+          if(parts[j].name==='folder'){ folderName = parts[j].text; }
+        }
+      }
+    }
+
+    if(!blob){
+      return ContentService.createTextOutput(JSON.stringify({error:'no_file'}))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
+    var file = folder.createFile(blob);
+    file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    return ContentService.createTextOutput(JSON.stringify({ok:true, fileId:file.getId(), fileUrl:file.getUrl()}))
+      .setMimeType(ContentService.MimeType.JSON);
+  }catch(err){
+    return ContentService.createTextOutput(JSON.stringify({error: err.toString()}))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+}
+-->
+
+</body>
+</html>
